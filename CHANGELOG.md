@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.2] - 2026-12-05
+
+### Fixed
+- Release synchronous `HttpClient` cURL handles without calling `curl_close()`, which is deprecated in PHP 8.5 and has been a no-op since PHP 8.0.
+- Add a network-independent regression test covering successful and failed transfers without deprecation warnings.
+
 ## [1.2.1] - 2026-01-26
 
 ### Fixed

@@ -222,7 +222,8 @@ class HttpClient extends AbstractHttpClient implements IHttpClient
 
             $curlErrorCode = $this->getCurlErrorCode($ch);
 
-            curl_close($ch);
+            // CurlHandle is released automatically when its last reference is removed.
+            unset($ch);
 
             // 6. Error Handling
             // Network error (empty body OR curl error string present)
