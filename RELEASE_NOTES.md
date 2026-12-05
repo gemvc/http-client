@@ -1,6 +1,16 @@
 ![gemvc_let](https://github.com/user-attachments/assets/006f845a-3343-4f91-825e-dee7ef898cb9)
 # Release Notes
 
+## Version 1.2.2 - December 5, 2026
+
+Remove the remaining `curl_close()` call from synchronous `HttpClient` cleanup. The `CurlHandle` reference is released after reading the response and error metadata, avoiding the PHP 8.5 deprecation without changing the public API or retry behavior.
+
+A network-independent regression test covers successful and failed transfers and fails if a deprecation is emitted. PHP requirement remains `^8.2`.
+
+**Full Changelog**: https://github.com/gemvc/http-client/compare/1.2.1...1.2.2
+
+---
+
 ## Version 1.2.1 - January 26, 2026
 
 **Bug Fixes & PHP 8.2+ Compatibility** - This patch release addresses deprecation warnings and improves compatibility.
