@@ -81,7 +81,8 @@ final readonly class HttpRequest
         int $maxResponseBytes = 1048576,
         int $maxHeaderBytes = 65536,
     ): self {
-        foreach ($headers as $name => $_) {
+        foreach ($headers as $name => $headerValue) {
+            self::validateHeader($name, $headerValue);
             if (strtolower($name) === 'content-type') {
                 throw new InvalidArgumentException('The JSON request factory sets Content-Type.');
             }

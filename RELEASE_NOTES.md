@@ -1,6 +1,20 @@
 ![gemvc_let](https://github.com/user-attachments/assets/006f845a-3343-4f91-825e-dee7ef898cb9)
 # Release Notes
 
+## Version 1.3.0 (pending publication)
+
+**Typed and bounded HTTP transport, concurrent batch execution, and native coroutine reliability**
+
+- PHP 8.2–8.5 support with a typed `HttpClientInterface`, `HttpRequest` and `HttpResponse`.
+- `HttpBatchClientInterface` and `AsyncHttpClient::sendAll()` for isolated concurrent requests, keyed responses and per-request exceptions.
+- Real response headers, raw binary payloads, configurable incremental response limits, no automatic redirects, and safe-method retries for typed transports.
+- Correct cURL Multi completion and native Swoole/OpenSwoole queue completion without the legacy static-analysis baseline.
+- PHPStan level 9, local fixture tests, native runtime and TLS verification, and clean release archive checks.
+
+Legacy APIs remain available. Native retries now apply only to GET, HEAD and OPTIONS; native queue execution waits for all results. The bounded typed APIs use cURL; native responses remain buffered. Streaming and native typed response parity are not included.
+
+---
+
 ## Version 1.2.2 - December 5, 2026
 
 Remove the remaining `curl_close()` call from synchronous `HttpClient` cleanup. The `CurlHandle` reference is released after reading the response and error metadata, avoiding the PHP 8.5 deprecation without changing the public API or retry behavior.

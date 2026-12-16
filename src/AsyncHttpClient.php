@@ -3,6 +3,7 @@
 namespace Gemvc\Http\Client;
 
 use Gemvc\Http\Client\Exception\HttpClientException;
+use Gemvc\Http\Client\Internal\TypedCurlTransportTrait;
 
 /**
  * Asynchronous HTTP Client for Apache/Nginx environments
@@ -14,9 +15,10 @@ use Gemvc\Http\Client\Exception\HttpClientException;
  * - Response callbacks
  * - All request types (GET, POST, PUT, form, multipart, raw)
  */
-class AsyncHttpClient extends AbstractHttpClient implements IHttpClient
+class AsyncHttpClient extends AbstractHttpClient implements IHttpClient, HttpBatchClientInterface
 {
     use CurlClientTrait;
+    use TypedCurlTransportTrait;
     /**
      * Pending requests queue
      * 
@@ -59,6 +61,132 @@ class AsyncHttpClient extends AbstractHttpClient implements IHttpClient
     {
         $this->maxConcurrency = max(1, $maxConcurrency);
         return $this;
+    }
+
+    /**
+     * Typed batch execution. Does not read or mutate the legacy queue, callbacks
+     * or error list. Each transfer has independent body/header limits.
+     * The caller should bound batch size as well as concurrency.
+     *
+     * @param array<array-key, HttpRequest> $requests
+     * @return array<array-key, HttpResponse|HttpClientException>
+     */
+    public function sendAll(array $requests): array
+    {
+        foreach ($requests as $request) {
+            self::validateTypedRequest($request);
+        }
+        if ($requests === []) {
+            return [];
+        }
+
+        $pending = $requests;
+        $results = [];
+        for ($attempt = 1; ; $attempt++) {
+            $retry = [];
+            foreach (array_chunk($pending, max(1, $this->maxConcurrency), true) as $batch) {
+                foreach ($this->executeTypedBatch($batch) as $key => $outcome) {
+                    if ($attempt <= $this->max_retries && $this->shouldRetryTyped($batch[$key], $outcome)) {
+                        $retry[$key] = $batch[$key];
+                    } else {
+                        $results[$key] = $outcome;
+                    }
+                }
+            }
+            if ($retry === []) {
+                break;
+            }
+            $this->waitForRetry();
+            $pending = $retry;
+        }
+
+        $ordered = [];
+        foreach ($requests as $key => $_) {
+            $ordered[$key] = $results[$key];
+        }
+        return $ordered;
+    }
+
+    private static function validateTypedRequest(mixed $request): void
+    {
+        if (!$request instanceof HttpRequest) {
+            throw new \InvalidArgumentException('Every batch entry must be an HttpRequest.');
+        }
+    }
+
+    /**
+     * @param array<array-key, HttpRequest> $requests
+     * @return array<array-key, HttpResponse|HttpClientException>
+     */
+    private function executeTypedBatch(array $requests): array
+    {
+        $results = [];
+        if (!extension_loaded('curl')) {
+            foreach ($requests as $key => $request) {
+                $results[$key] = new HttpClientException('The cURL extension is required for this transport.', 0, null, $request->url);
+            }
+            return $results;
+        }
+        $multi = curl_multi_init();
+        /** @var array<int, array{key: array-key, transfer: array{handle: \CurlHandle, buffer: \Gemvc\Http\Client\Internal\ResponseBuffer}}> $active */
+        $active = [];
+        try {
+            foreach ($requests as $key => $request) {
+                try {
+                    $transfer = $this->createTypedTransfer($request);
+                    $handle = $transfer['handle'];
+                    if (curl_multi_add_handle($multi, $handle) !== CURLM_OK) {
+                        throw new HttpClientException('Unable to queue HTTP request.', 0, null, $request->url);
+                    }
+                    $active[spl_object_id($handle)] = ['key' => $key, 'transfer' => $transfer];
+                } catch (HttpClientException $e) {
+                    $results[$key] = $e;
+                }
+            }
+
+            while ($active !== []) {
+                $running = 0;
+                $code = curl_multi_exec($multi, $running);
+                if ($code !== CURLM_OK) {
+                    break;
+                }
+                while (($info = curl_multi_info_read($multi)) !== false) {
+                    if ($info['msg'] !== CURLMSG_DONE) {
+                        continue;
+                    }
+                    $handle = $info['handle'];
+                    $id = spl_object_id($handle);
+                    if (!isset($active[$id])) {
+                        continue;
+                    }
+                    $key = $active[$id]['key'];
+                    try {
+                        $results[$key] = $this->completeTypedTransfer($requests[$key], $active[$id]['transfer'], (int) $info['result']);
+                    } catch (HttpClientException $e) {
+                        $results[$key] = $e;
+                    } finally {
+                        curl_multi_remove_handle($multi, $handle);
+                        unset($active[$id]);
+                    }
+                }
+                if ($running === 0 || $active === []) {
+                    break;
+                }
+                if (curl_multi_select($multi, 0.2) === -1) {
+                    usleep(1000);
+                }
+            }
+            foreach ($active as $entry) {
+                $key = $entry['key'];
+                $results[$key] = new HttpClientException('HTTP multi transfer stopped before completion.', 0, null, $requests[$key]->url);
+            }
+        } finally {
+            foreach ($active as $entry) {
+                curl_multi_remove_handle($multi, $entry['transfer']['handle']);
+            }
+        }
+
+        return $results;
     }
 
     /**

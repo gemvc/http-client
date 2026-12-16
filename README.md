@@ -7,7 +7,7 @@ Part of [Gemvc , a lightweight PHP Framework for microservices](https://gemvc.de
 
 ## Overview
 
-A framework-independent HTTP client package providing both synchronous and asynchronous API call capabilities. Automatically adapts to your runtime environment (Apache, Nginx, or Swoole) for optimal performance.
+A framework-independent HTTP client package providing both synchronous and asynchronous API call capabilities. Select the appropriate implementation for your runtime: synchronous or concurrent cURL, or native Swoole/OpenSwoole coroutines.
 
 ## Features
 
@@ -27,8 +27,8 @@ composer require gemvc/http-client
 ## Requirements
 
 - PHP 8.2 or higher
-- cURL extension
-- OpenSwoole extension (optional, for optimized async in Swoole)
+- cURL extension for HttpClient and AsyncHttpClient (typed and legacy).
+- Swoole or OpenSwoole extension for native coroutine execution (optional; no cURL required for that class).
 
 ## Quick Start
 
@@ -63,7 +63,7 @@ if ($client->hasErrors()) {
 }
 ```
 
-### Isolated, bounded request/response API (1.3 development)
+### Isolated, bounded request/response API (1.3)
 
 The additive synchronous API preserves the existing get/post/put methods. It keeps request-specific state separate from legacy public fields.
 
@@ -90,10 +90,35 @@ $body = $response->body;
 - Default body and header limits are 1 MiB and 64 KiB respectively, enforced during network receipt. They can be configured per request.
 - When legacy timeout settings are zero, the new API uses finite 10-second connect and 30-second per-transfer timeouts. Zero configured retries remains the default; configured retries apply only to GET, HEAD and OPTIONS.
 - Requests accept explicit HTTP(S) URLs, reject URL credentials/fragments and transport-managed framing headers, and do not follow redirects. The application still owns destination allowlisting, SSRF policy, credential handling and TLS configuration.
-- The new API is synchronous; typed async, streaming reception and Swoole parity are future work. Legacy public fields and error storage are not changed by send().
+- The same limits and response semantics apply to the typed cURL batch API below. HTTP trailers are not promoted to ordinary response headers. Legacy public fields, queues and error storage are not changed by typed methods. Streaming to files and native typed coroutine parity are future work.
 - ext-curl is needed for the cURL implementations; no Guzzle or Message Engine dependency is introduced.
 
-### Asynchronous Client
+### Typed concurrent cURL batch API (1.3)
+
+```php
+use Gemvc\Http\Client\AsyncHttpClient;
+use Gemvc\Http\Client\HttpRequest;
+use Gemvc\Http\Client\Exception\HttpClientException;
+
+$client = (new AsyncHttpClient())->setMaxConcurrency(4)->setTimeouts(5, 15);
+$results = $client->sendAll([
+    'profile' => new HttpRequest('GET', 'https://api.example.com/profile'),
+    'orders' => new HttpRequest('GET', 'https://api.example.com/orders'),
+]);
+
+foreach ($results as $key => $result) {
+    if ($result instanceof HttpClientException) {
+        // Transport failure for this individual request.
+        continue;
+    }
+    // A real HTTP response, including 4xx/5xx.
+    echo $result->statusCode;
+}
+```
+
+`HttpBatchClientInterface` enables dependency injection. Results retain input keys and order; individual failed requests do not discard successful responses. Configured retries apply only to safe methods. Concurrent batches wait for their results; this is not fire-and-forget or native coroutine execution. Limit both the number of requests and each response size because results remain in memory.
+
+### Asynchronous Client (legacy)
 
 ```php
 use Gemvc\Http\Client\AsyncHttpClient;
@@ -115,7 +140,7 @@ foreach ($results as $requestId => $result) {
 }
 ```
 
-### Fire-and-Forget (Non-Blocking)
+### Fire-and-Forget (legacy, runtime-dependent)
 
 ```php
 use Gemvc\Http\Client\AsyncHttpClient;
@@ -128,7 +153,7 @@ $apm->setTimeouts(2, 5)
         'duration' => 0.123,
         'status' => 200
     ])
-    ->fireAndForget(); // Does NOT block!
+    ->fireAndForget(); // Best effort; PHP-FPM can finish the client response before processing the queue.
 ```
 
 ## Environment-Specific Implementations
@@ -137,7 +162,7 @@ The package provides environment-specific implementations:
 
 - **HttpClient** - Apache/Nginx synchronous implementation
 - **AsyncHttpClient** - Apache/Nginx asynchronous implementation
-- **SwooleHttpClient** - Native Swoole implementation using Coroutines (no cURL dependency)
+- **SwooleHttpClient** - Native Swoole/OpenSwoole implementation using coroutines (no cURL dependency; legacy buffered results)
 
 ## API Reference
 
@@ -216,7 +241,7 @@ $api->get('https://api.example.com/data');
 The framework provides:
 - Environment detection via `WebserverDetector`
 - Seamless integration with existing `ApiCall` and `AsyncApiCall` classes
-- 100% backward compatibility
+- Existing legacy method signatures remain; native queue completion and retry behavior have been hardened.
 
 ## Error Handling
 
@@ -271,7 +296,7 @@ try {
 composer test
 ```
 
-Test coverage: **85.30%** with comprehensive error handling tests.
+Run static analysis with `composer phpstan`. CI tests PHP 8.2–8.5, native Swoole/OpenSwoole on PHP 8.3, the release archive and cURL TLS certificate verification.
 
 ## License
 

@@ -3,4 +3,10 @@
 phpunit.xml     export-ignore
 .github         export-ignore
 .gitattributes  export-ignore
-.phpstan.neon  export-ignore
+phpstan.neon   export-ignore
+
+/phpstan_errors*.json export-ignore
+/phpstan_log.txt export-ignore
+/phpstan_output.txt export-ignore
+/testdox.txt export-ignore
+/repro.php export-ignore
