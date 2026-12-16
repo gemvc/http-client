@@ -71,3 +71,37 @@ jobs:
 
       - name: PHPStan Level 9
         run: vendor/bin/phpstan analyse --no-progress --memory-limit=512M
+
+  native-runtime:
+    name: Native ${{ matrix.extension }} (PHP 8.3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: [swoole, openswoole]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Setup native extension
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.3'
+          extensions: ${{ matrix.extension }}, curl
+          coverage: none
+          tools: composer
+      - run: php --ri ${{ matrix.extension }}
+      - run: composer install --no-dev --no-interaction --prefer-dist
+      - name: Native coroutine local fixture
+        run: |
+          set -euo pipefail
+          export GEMVC_HTTP_TEST_COUNTER="$(mktemp)"
+          echo '{}' > "$GEMVC_HTTP_TEST_COUNTER"
+          php -S 127.0.0.1:18765 tests/Fixtures/http-router.php > /tmp/gemvc-native-fixture.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; cat /tmp/gemvc-native-fixture.log; rm -f "$GEMVC_HTTP_TEST_COUNTER"' EXIT
+          for i in {1..50}; do
+            if curl -fsS http://127.0.0.1:18765/echo?key=ready > /dev/null; then break; fi
+            sleep 0.1
+          done
+          php tests/runtime/native-http.php http://127.0.0.1:18765

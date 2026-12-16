@@ -34,15 +34,18 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
     /**
      * Cached class names for Swoole/OpenSwoole compatibility
      */
-    private ?string $coroutineClass = null;
-    private ?string $clientClass = null;
+    /** @var class-string<\Swoole\Coroutine|\OpenSwoole\Coroutine> */
+    private string $coroutineClass;
+    /** @var class-string<\Swoole\Coroutine\Http\Client|\OpenSwoole\Coroutine\Http\Client> */
+    private string $clientClass;
+    private bool $isOpenSwoole;
 
     public function __construct()
     {
         $this->userAgent = 'gemvc-swoole-client';
         
         // Support both Swoole and OpenSwoole
-        $isOpenSwoole = extension_loaded('openswoole');
+        $isOpenSwoole = $this->isOpenSwoole = extension_loaded('openswoole');
         $this->coroutineClass = $isOpenSwoole ? 'OpenSwoole\Coroutine' : 'Swoole\Coroutine';
         $this->clientClass = $isOpenSwoole ? 'OpenSwoole\Coroutine\Http\Client' : 'Swoole\Coroutine\Http\Client';
     }
@@ -71,7 +74,7 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
     public function addGet(string $requestId, string $url, array $queryParams = [], array $headers = []): static
     {
         if (!empty($queryParams)) {
-            $url .= '?' . http_build_query($queryParams);
+            $url .= (str_contains($url, '?') ? '&' : '?') . http_build_query($queryParams);
         }
         return $this->addRequest($requestId, $url, 'GET', [], $headers);
     }
@@ -141,62 +144,29 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
         return $this;
     }
 
-    /**
-     * Fire and forget - Execute requests in background using Coroutines
-     * 
-     * Spawns a new coroutine to process the queue, allowing the main 
-     * execution flow to continue immediately.
-     * 
-     * @return bool
-     */
+    /** Schedule the queue without waiting. False means it was not accepted. */
     public function fireAndForget(): bool
     {
-        if (empty($this->requestQueue)) {
+        if (empty($this->requestQueue) || !$this->hasNativeRuntime()) {
             return false;
         }
-
-        // Copy queue to closure scope
         $queue = $this->requestQueue;
         $callbacks = $this->responseCallbacks;
-
-        // Reset local queue immediately
         $this->clearQueue();
-
-        // Spawn coroutine
-        $coroutineClass = $this->coroutineClass;
-        if (!class_exists($coroutineClass)) {
-            error_log("ERROR: Coroutine class not found, try to synchronously execute: {$coroutineClass}");
-            // Fallback: execute synchronously
+        $coroutine = $this->coroutineClass;
+        $id = $coroutine::create(function () use ($queue, $callbacks): void {
             $this->processQueue($queue, $callbacks);
-        } else {
-            //error_log("DEBUG CORO: Creating coroutine, queue size: " . count($queue) . ", class: " . $coroutineClass);
-            
-            try {
-                $coroutineId = $coroutineClass::create(function () use ($queue, $callbacks) {
-                    // #region agent log - Coroutine started
-                    //error_log("DEBUG CORO: ✅ Coroutine STARTED, processing " . count($queue) . " requests");
-                    // #endregion
-                    try {
-                        $this->processQueue($queue, $callbacks);
-                    } catch (\Throwable $e) {
-                        error_log("DEBUG CORO: ❌ processQueue() exception: " . $e->getMessage());
-                    }
-                    // #region agent log - Coroutine completed
-                   // error_log("DEBUG CORO: ✅ Coroutine COMPLETED");
-                    // #endregion
-                });
-                //error_log("DEBUG CORO: Coroutine created with ID: " . ($coroutineId ?? 'null'));
-            } catch (\Throwable $e) {
-                error_log("DEBUG CORO: ❌ Failed to create coroutine: " . $e->getMessage() . " in " . $e->getFile() . ":" . $e->getLine());
-            }
+        });
+        if ($id === false) {
+            $this->requestQueue = $queue;
+            $this->responseCallbacks = $callbacks;
+            return false;
         }
-
         return true;
     }
 
     /**
-     * Execute all queued requests and wait for results
-     * 
+     * Execute every queued request and wait for every result.
      * @return array<string, array{success: bool, body: string|false, http_code: int, error: string, duration: float}>
      */
     public function executeAll(): array
@@ -204,12 +174,29 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
         if (empty($this->requestQueue)) {
             return [];
         }
+        if (!$this->hasNativeRuntime()) {
+            throw new \RuntimeException('Swoole or OpenSwoole extension is required.');
+        }
 
         $queue = $this->requestQueue;
         $callbacks = $this->responseCallbacks;
         $this->clearQueue();
+        $coroutine = $this->coroutineClass;
+        if ($coroutine::getCid() >= 0) {
+            return $this->processQueue($queue, $callbacks);
+        }
 
-        return $this->processQueue($queue, $callbacks);
+        $results = [];
+        $scheduler = $this->isOpenSwoole
+            ? new \OpenSwoole\Coroutine\Scheduler()
+            : new \Swoole\Coroutine\Scheduler();
+        $scheduler->add(function () use ($queue, $callbacks, &$results): void {
+            $results = $this->processQueue($queue, $callbacks);
+        });
+        if (!$scheduler->start()) {
+            throw new \RuntimeException('Unable to start coroutine scheduler.');
+        }
+        return $results;
     }
 
     public function clearQueue(): static
@@ -224,9 +211,13 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
         return count($this->requestQueue);
     }
 
+    private function hasNativeRuntime(): bool
+    {
+        return extension_loaded('swoole') || extension_loaded('openswoole');
+    }
+
     /**
-     * Process a queue of requests using Coroutines
-     * 
+     * Bounded batches use a completion channel rather than an optional barrier.
      * @param array<int, array{id: string, url: string, method: string, data: mixed, headers: array<string, string>, options: array<string, mixed>}> $queue
      * @param array<string, callable> $callbacks
      * @return array<string, array{success: bool, body: string|false, http_code: int, error: string, duration: float}>
@@ -234,290 +225,156 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
     private function processQueue(array $queue, array $callbacks): array
     {
         $results = [];
-        
-        // Support both Swoole and OpenSwoole
-        $isOpenSwoole = extension_loaded('openswoole');
-        $coroutineClass = $this->coroutineClass;
-        $channelClass = $isOpenSwoole ? 'OpenSwoole\Coroutine\Channel' : 'Swoole\Coroutine\Channel';
-        
-        // Try to use Barrier, fallback to WaitGroup or simple coroutine spawning
-        $barrierClass = $isOpenSwoole ? 'OpenSwoole\Coroutine\Barrier' : 'Swoole\Coroutine\Barrier';
-        $waitGroupClass = $isOpenSwoole ? 'OpenSwoole\Coroutine\WaitGroup' : 'Swoole\Coroutine\WaitGroup';
-        $useBarrier = class_exists($barrierClass);
-        $useWaitGroup = !$useBarrier && class_exists($waitGroupClass);
-        
-        $barrier = null;
-        $waitGroup = null;
-        
-        if ($useBarrier) {
-            $barrier = $barrierClass::make();
-        } elseif ($useWaitGroup) {
-            $waitGroup = new $waitGroupClass();
-        }
-        
-        $concurrency = $this->maxConcurrency;
-
-        // Channel to limit concurrency
-        if (!class_exists($channelClass)) {
-            error_log("ERROR: Channel class not found: {$channelClass}");
-            $channel = null; // Will skip channel logic
-        } else {
-            $channel = new $channelClass($concurrency);
-        }
-
-        // #region agent log - ProcessQueue started
-        //error_log("DEBUG QUEUE: Processing " . count($queue) . " requests, Barrier=" . ($useBarrier?'yes':'no') . ", WaitGroup=" . ($useWaitGroup?'yes':'no'));
-        // #endregion
-        
-        foreach ($queue as $request) {
-            // Acquire slot if channel exists
-            if ($channel !== null) {
-                $channel->push(true);
-            }
-            
-            // Add to wait group if using WaitGroup
-            if ($waitGroup !== null) {
-                $waitGroup->add();
-            }
-
-           // #endregion
-            $coroutineClass::create(function () use ($request, $callbacks, $barrier, $waitGroup, $channel, &$results) {
-                try {
-                    $result = $this->executeSingleRequest($request);
+        $coroutine = $this->coroutineClass;
+        foreach (array_chunk($queue, $this->maxConcurrency) as $batch) {
+            $done = $this->isOpenSwoole
+                ? new \OpenSwoole\Coroutine\Channel(count($batch))
+                : new \Swoole\Coroutine\Channel(count($batch));
+            foreach ($batch as $request) {
+                $id = $coroutine::create(function () use ($request, $callbacks, $done, &$results): void {
+                    try {
+                        $result = $this->executeSingleRequest($request);
+                    } catch (\Throwable $e) {
+                        $result = $this->createErrorResult('Native HTTP request failed: ' . $e->getMessage());
+                    }
                     $results[$request['id']] = $result;
-                    
-                    // #region agent log - HTTP response tracking
-                    error_log("DEBUG HTTP: URL={$request['url']}, Success=" . ($result['success']?'yes':'no') . ", HTTP={$result['http_code']}, Error={$result['error']}");
-                    // #endregion
-
-                    if (isset($callbacks[$request['id']])) {
-                        try {
+                    try {
+                        if (isset($callbacks[$request['id']])) {
                             ($callbacks[$request['id']])($result, $request['id']);
-                        } catch (\Throwable $e) {
-                            // Callback error ignored
                         }
+                    } catch (\Throwable) {
+                        // A callback must not prevent completion of other requests.
+                    } finally {
+                        $done->push(true);
                     }
-                } catch (\Throwable $e) {
-                    // #region agent log - Exception tracking
-                    error_log("DEBUG HTTP ERROR: URL={$request['url']}, Exception=" . $e->getMessage());
-                    // #endregion
-                } finally {
-                    if ($channel !== null) {
-                        $channel->pop(); // Release slot
-                    }
-                    if ($waitGroup !== null) {
-                        $waitGroup->done(); // Signal completion
+                });
+                if ($id === false) {
+                    $result = $this->createErrorResult('Unable to create request coroutine.');
+                    $results[$request['id']] = $result;
+                    try {
+                        if (isset($callbacks[$request['id']])) {
+                            ($callbacks[$request['id']])($result, $request['id']);
+                        }
+                    } catch (\Throwable) {
+                    } finally {
+                        $done->push(true);
                     }
                 }
-            });
-        }
-
-        // Wait for all coroutines to complete
-        // For executeAll(): we wait to get results
-        // For fireAndForget(): we wait in background coroutine (main flow already returned)
-        // #region agent log - Waiting for completion
-        //error_log("DEBUG QUEUE: Waiting for completion, Barrier=" . ($useBarrier?'yes':'no') . ", WaitGroup=" . ($useWaitGroup?'yes':'no'));
-        // #endregion
-        
-        if ($useBarrier && $barrier !== null) {
-            try {
-                $barrierClass::wait($barrier);
-                // #region agent log
-                //error_log("DEBUG QUEUE: Barrier::wait() completed");
-                // #endregion
-            } catch (\Throwable $e) {
-                error_log("ERROR: Barrier::wait() failed: " . $e->getMessage());
             }
-        } elseif ($useWaitGroup && $waitGroup !== null) {
-            try {
-                $waitGroup->wait();
-                // #region agent log
-                //error_log("DEBUG QUEUE: WaitGroup::wait() completed");
-                // #endregion
-            } catch (\Throwable $e) {
-                error_log("ERROR: WaitGroup::wait() failed: " . $e->getMessage());
+            foreach ($batch as $_) {
+                if ($done->pop() !== true) {
+                    throw new \RuntimeException('Coroutine completion channel failed.');
+                }
             }
-        } else {
-            error_log("DEBUG QUEUE: No wait mechanism, coroutines running asynchronously");
         }
-        // If neither Barrier nor WaitGroup available, coroutines run asynchronously
-        // Results may be incomplete, but requests will still execute in background
-        // This is acceptable for fire-and-forget, but executeAll() may return incomplete results
-        
-        // #region agent log - ProcessQueue completed
-        //error_log("DEBUG QUEUE: processQueue() completed, results: " . count($results));
-        // #endregion
-        
         return $results;
     }
 
     /**
-     * Execute a single request with Safe Retry Logic
-     * 
      * @param array{id: string, url: string, method: string, data: mixed, headers: array<string, string>, options: array<string, mixed>} $request
      * @return array{success: bool, body: string, http_code: int, error: string, duration: float}
      */
     private function executeSingleRequest(array $request): array
     {
-        $urlParts = parse_url($request['url']);
-        if (!$urlParts || !isset($urlParts['host'])) {
-            return $this->createErrorResult("Invalid URL: {$request['url']}");
+        $parts = parse_url($request['url']);
+        if (!$parts || empty($parts['host']) || !in_array($parts['scheme'] ?? '', ['http', 'https'], true)
+            || isset($parts['user']) || isset($parts['pass'])) {
+            return $this->createErrorResult('Invalid HTTP(S) URL.');
+        }
+        $host = $parts['host'];
+        $ssl = ($parts['scheme'] ?? '') === 'https';
+        $port = $parts['port'] ?? ($ssl ? 443 : 80);
+        $path = ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        $headers = $request['headers'];
+        $lower = array_change_key_case($headers, CASE_LOWER);
+        if (!isset($lower['user-agent'])) {
+            $headers['User-Agent'] = $this->userAgent;
         }
 
-        $host = $urlParts['host'];
-        $scheme = $urlParts['scheme'] ?? 'http';
-        $port = $urlParts['port'] ?? ($scheme === 'https' ? 443 : 80);
-        $ssl = ($scheme === 'https');
-        $path = ($urlParts['path'] ?? '/') . (isset($urlParts['query']) ? '?' . $urlParts['query'] : '');
-
-        // Retry Loop Control Variables
-        $attempt = 0;
-        // Defaults to 0 from AbstractHttpClient. If not set by user, loop runs exactly once.
-        $maxRetries = $this->max_retries;
-
-        do {
-            $clientClass = $this->clientClass;
-            if (!class_exists($clientClass)) {
-                throw new \RuntimeException("HTTP Client class not found: {$clientClass}");
+        $data = $request['data'];
+        $hasData = $data !== null && $data !== [];
+        if ($hasData && str_contains(strtolower($lower['content-type'] ?? ''), 'application/json')) {
+            try {
+                $data = json_encode($data, JSON_THROW_ON_ERROR);
+            } catch (\JsonException $e) {
+                return $this->createErrorResult('JSON encoding failed: ' . $e->getMessage());
             }
+        }
+        if ($hasData && !is_array($data) && !is_string($data)) {
+            return $this->createErrorResult('Native request body must be an array or string.');
+        }
+
+        $attempts = in_array($request['method'], ['GET', 'HEAD', 'OPTIONS'], true) ? $this->max_retries + 1 : 1;
+        $clientClass = $this->clientClass;
+        for ($attempt = 1; ; $attempt++) {
             $client = new $clientClass($host, $port, $ssl);
-
-            // 1. Apply Configuration
-            $settings = [
-                'timeout' => $this->timeout,
-                'connect_timeout' => $this->connect_timeout,
-            ];
-
-            // 2. Apply SSL Context (Critical for mTLS)
-            if ($ssl) {
-                $settings = array_merge($settings, [
-                    'ssl_cert_file' => $this->ssl_cert,
-                    'ssl_key_file' => $this->ssl_key,
-                    'ssl_cafile' => $this->ssl_ca,
-                    'ssl_verify_peer' => $this->ssl_verify_peer,
-                ]);
-            }
-            $client->set($settings);
-
-            // 3. Prepare Headers & Method
-            $headers = $request['headers'];
-            if (!isset($headers['User-Agent'])) {
-                $headers['User-Agent'] = $this->userAgent;
-            }
-            $client->setHeaders($headers);
-            $client->setMethod($request['method']);
-
-            // 4. Prepare Body (JSON Safety)
-            if (!empty($request['data'])) {
-                if (isset($headers['Content-Type']) && str_contains($headers['Content-Type'], 'application/json')) {
-                    try {
-                        $jsonData = json_encode($request['data'], JSON_THROW_ON_ERROR);
-                        $client->setData($jsonData);
-                    } catch (\JsonException $e) {
-                        $client->close();
-                        // Fatal Error: Malformed JSON cannot be fixed by retrying.
-                        return $this->createErrorResult("JSON Encoding Failed: " . $e->getMessage());
+            $start = hrtime(true);
+            try {
+                $settings = [
+                    'timeout' => $this->timeout > 0 ? $this->timeout : 30,
+                    'connect_timeout' => $this->connect_timeout > 0 ? $this->connect_timeout : 10,
+                    'keep_alive' => false,
+                ];
+                if ($ssl) {
+                    $settings['ssl_verify_peer'] = $this->ssl_verify_peer;
+                    $settings['ssl_host_name'] = $host;
+                    foreach (['ssl_cert_file' => $this->ssl_cert, 'ssl_key_file' => $this->ssl_key, 'ssl_cafile' => $this->ssl_ca] as $key => $value) {
+                        if ($value !== null) {
+                            $settings[$key] = $value;
+                        }
                     }
-                } else {
-                    $client->setData($request['data']);
                 }
+                if ($client->set($settings) === false || $client->setHeaders($headers) === false || $client->setMethod($request['method']) === false) {
+                    return $this->createErrorResult('Unable to configure native HTTP client.');
+                }
+                if ($hasData && $client->setData($data) === false) {
+                    return $this->createErrorResult('Unable to set native HTTP request body.');
+                }
+                $success = $client->execute($path);
+                $status = (int) $client->getStatusCode();
+                $body = (string) $client->getBody();
+                $error = $client->errMsg;
+                $errorCode = $client->errCode;
+            } finally {
+                $client->close();
             }
-
-            // 5. Execute Request
-            $startTime = microtime(true);
-            $success = $client->execute($path);
-            $duration = microtime(true) - $startTime;
-
-            // Capture State
-            $statusCode = (int) $client->getStatusCode();
-            $body = (string) $client->getBody();
-            $errCode = $client->errCode;
-            $errMsg = $client->errMsg;
-
-            // Clean up connection immediately
-            $client->close();
-
-            // --- Exit Condition 1: Success ---
-            if ($success && $statusCode > 0) {
-                $isSuccess = $statusCode >= 200 && $statusCode < 400;
-                // #region agent log - HTTP response details
-                $requestUrl = $request['url'] ?? 'unknown';
-                //error_log("DEBUG HTTP RESPONSE: URL={$requestUrl}, Status={$statusCode}, Success=" . ($isSuccess?'yes':'no'));
-                // #endregion
+            $duration = (hrtime(true) - $start) / 1e9;
+            if ($attempt < $attempts && $this->shouldRetry($success ? '' : $error, $status)) {
+                $this->waitForRetry();
+                continue;
+            }
+            if ($success && $status > 0) {
                 return [
-                    'success' => $isSuccess,
+                    'success' => $status >= 200 && $status < 400,
                     'body' => $body,
-                    'http_code' => $statusCode,
+                    'http_code' => $status,
                     'error' => '',
-                    'duration' => $duration
+                    'duration' => $duration,
                 ];
             }
-
-            // --- Retry Evaluation ---
-            // Check parent logic: is this error type retirable?
-            // #region agent log - HTTP error before retry
-            $requestUrl = $request['url'] ?? 'unknown';
-            //error_log("DEBUG HTTP FAILED: URL={$requestUrl}, Status={$statusCode}, ErrCode={$errCode}, Attempt={$attempt}/{$maxRetries}");
-            // #endregion
-            
-            if ($this->shouldRetry($errMsg, $statusCode)) {
-                $attempt++;
-
-                // --- Exit Condition 2: Max Retries Limit ---
-                if ($attempt <= $maxRetries) {
-                    $this->waitForRetry(); // Non-blocking Coroutine Sleep
-                    continue; // Restart Loop
-                }
-            }
-
-            // --- Exit Condition 3: Final Failure ---
-            $finalError = "Swoole Client Error ($errCode): $errMsg. HTTP: $statusCode";
-            // #region agent log - Final failure
-            error_log("DEBUG HTTP FINAL FAILURE: URL={$requestUrl}, Error={$finalError}");
-            // #endregion
-            return $this->createErrorResult($finalError, $duration);
-
-        } while ($attempt <= $maxRetries); // Final safety guard
-
-        return $this->createErrorResult("Unknown Execution Error");
+            return $this->createErrorResult("Swoole Client Error ($errorCode): $error. HTTP: $status", $duration);
+        }
     }
 
-    /**
-     * Create error result
-     * 
-     * @return array{success: bool, body: string, http_code: int, error: string, duration: float}
-     */
+    /** @return array{success: bool, body: string, http_code: int, error: string, duration: float} */
     private function createErrorResult(string $message, float $duration = 0.0): array
     {
-        // Add to main error list
-        // Note: Thread safety might be an issue if we modify $this->errors directly from coroutines?
-        // PHP Arrays are Copy-On-Write, but $this is shared.
-        // For fireAndForget, errors might not be retrievable.
-
         return [
             'success' => false,
             'body' => '',
             'http_code' => 0,
             'error' => $message,
-            'duration' => $duration
+            'duration' => $duration,
         ];
     }
 
-    /**
-     * Sleep for retry delay using Coroutine::sleep
-     * 
-     * Overrides parent::waitForRetry to be non-blocking in Swoole
-     */
     protected function waitForRetry(): void
     {
         if ($this->retry_delay_ms > 0) {
-            // Use Coroutine::sleep (seconds) instead of usleep to avoid blocking
-            $coroutineClass = $this->coroutineClass;
-            if (class_exists($coroutineClass) && method_exists($coroutineClass, 'sleep')) {
-                $coroutineClass::sleep($this->retry_delay_ms / 1000);
+            if ($this->isOpenSwoole) {
+                \OpenSwoole\Coroutine\System::sleep($this->retry_delay_ms / 1000);
             } else {
-                // Fallback to usleep if coroutine sleep not available
-                usleep($this->retry_delay_ms * 1000);
+                \Swoole\Coroutine\System::sleep($this->retry_delay_ms / 1000);
             }
         }
     }

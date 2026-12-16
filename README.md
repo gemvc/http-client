@@ -199,6 +199,10 @@ getErrors(): array<HttpClientException>
 getLastError(): ?HttpClientException
 ```
 
+### Native coroutine execution
+
+`SwooleHttpClient::executeAll()` waits for every queued request, in bounded batches, using an existing coroutine or a CLI scheduler. `fireAndForget()` returns whether the queue was accepted, not whether the requests succeeded; use callbacks for results. Real Swoole/OpenSwoole extensions are required for native execution. Configured retries apply only to GET, HEAD and OPTIONS, and zero timeouts resolve to finite defaults. Native legacy responses are buffered and do not implement the bounded typed `send()` API.
+
 ## Framework Integration (GEMVC)
 
 In GEMVC framework, the package is automatically used via wrapper classes:
@@ -277,7 +281,7 @@ MIT License - See LICENSE file for details
 
 Contributions welcome! Please follow:
 - PSR-12 coding standards
-- PHPStan Level 9 type safety (temporary message-specific baseline for legacy Swoole only; native runtime qualification remains pending)
+- PHPStan Level 9 type safety
 - Comprehensive test coverage
 
 ---

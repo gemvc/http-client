@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] - 1.3 phase 1
+## [Unreleased] - 1.3 phases 1–2
 
 ### Added
 - Add isolated `HttpRequest`, `HttpResponse` and `HttpClientInterface` with a bounded synchronous `send()` method.
@@ -15,8 +15,12 @@ All notable changes to this project will be documented in this file.
 - Remove redundant Reflection setAccessible calls from tests for PHP 8.5.
 - Expand CI to PHP 8.2–8.5, PHPStan level 9 and Node.js 24 checkout/cache actions.
 
-### Known limitations
-- Native Swoole/OpenSwoole remains unchanged in phase 1; 22 pre-existing static-analysis findings specific to `SwooleHttpClient.php` are recorded by exact message and count in a temporary baseline. Native runtime qualification and removal of this baseline are required before the 1.3 release.
+### Native runtime
+- Wait for all native requests using bounded coroutine batches and completion channels; handle failed coroutine creation and callbacks.
+- Run queue execution inside an existing coroutine or a CLI scheduler. Report missing native extensions explicitly; keep native legacy response arrays.
+- Apply retries only to GET, HEAD and OPTIONS; resolve zero timeouts to finite defaults. Preserve existing query strings and case-insensitive header lookup.
+- Remove the temporary Swoole PHPStan baseline and add real Swoole/OpenSwoole fixture jobs.
+- Native legacy responses are buffered; the bounded typed request/response API remains cURL-only until equivalent streaming limits are implemented.
 
 ## [1.2.2] - 2026-12-05
 
