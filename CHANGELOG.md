@@ -15,6 +15,9 @@ All notable changes to this project will be documented in this file.
 - Remove redundant Reflection setAccessible calls from tests for PHP 8.5.
 - Expand CI to PHP 8.2–8.5, PHPStan level 9 and Node.js 24 checkout/cache actions.
 
+### Known limitations
+- Native Swoole/OpenSwoole remains unchanged in phase 1; 22 pre-existing static-analysis findings specific to `SwooleHttpClient.php` are recorded by exact message and count in a temporary baseline. Native runtime qualification and removal of this baseline are required before the 1.3 release.
+
 ## [1.2.2] - 2026-12-05
 
 ### Fixed

@@ -12,18 +12,22 @@ use InvalidArgumentException;
  */
 final readonly class HttpRequest
 {
+    /** @var non-empty-string */
+    public string $method;
+
     /** @param array<string, string> $headers */
     public function __construct(
-        public string $method,
+        string $method,
         public string $url,
         public array $headers = [],
         public ?string $body = null,
         public int $maxResponseBytes = 1048576,
         public int $maxHeaderBytes = 65536,
     ) {
-        if (preg_match('/\A[A-Z][A-Z0-9!#$%&\x27*+.^_\x60|~-]*\z/D', $method) !== 1) {
+        if ($method === '' || preg_match('/\A[A-Z][A-Z0-9!#$%&\x27*+.^_\x60|~-]*\z/D', $method) !== 1) {
             throw new InvalidArgumentException('Use an uppercase HTTP method token.');
         }
+        $this->method = $method;
         $parts = parse_url($url);
         if (!is_array($parts)
             || !in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)

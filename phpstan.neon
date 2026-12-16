@@ -1,3 +1,6 @@
+includes:
+    - phpstan-swoole-baseline.neon
+
 parameters:
     level: 9
     phpVersion: 80200

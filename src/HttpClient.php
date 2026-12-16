@@ -402,7 +402,7 @@ class HttpClient extends AbstractHttpClient implements IHttpClient, HttpClientIn
             }
 
             // Success (Return body even if HTTP 4xx/5xx)
-            return is_string($this->responseBody) ? $this->responseBody : false;
+            return $this->responseBody;
         }
 
         // Final failure after retries

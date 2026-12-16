@@ -277,7 +277,7 @@ MIT License - See LICENSE file for details
 
 Contributions welcome! Please follow:
 - PSR-12 coding standards
-- PHPStan Level 9 type safety
+- PHPStan Level 9 type safety (temporary message-specific baseline for legacy Swoole only; native runtime qualification remains pending)
 - Comprehensive test coverage
 
 ---
