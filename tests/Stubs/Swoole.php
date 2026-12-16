@@ -4,8 +4,13 @@ namespace Swoole;
 
 class Coroutine
 {
-    public static function create(callable $callback): void
+    public static function create(callable $callback): int|false
     {
+        return 1;
+    }
+    public static function getCid(): int
+    {
+        return -1;
     }
     public static function sleep(float $seconds): void
     {
@@ -13,6 +18,16 @@ class Coroutine
 }
 
 namespace Swoole\Coroutine;
+
+class Scheduler
+{
+    public function add(callable $callback): void {}
+    public function start(): bool { return true; }
+}
+class System
+{
+    public static function sleep(float $seconds): bool { return true; }
+}
 
 class Barrier
 {
@@ -71,11 +86,11 @@ class Client
     {
         return true;
     }
-    public function getBody(): string
+    public function getBody(): string|false
     {
         return '';
     }
-    public function getStatusCode(): int
+    public function getStatusCode(): int|false
     {
         return 200;
     }
@@ -84,3 +99,12 @@ class Client
         return true;
     }
 }
+
+namespace OpenSwoole;
+class Coroutine extends \Swoole\Coroutine {}
+namespace OpenSwoole\Coroutine;
+class Scheduler extends \Swoole\Coroutine\Scheduler {}
+class System extends \Swoole\Coroutine\System {}
+class Channel extends \Swoole\Coroutine\Channel {}
+namespace OpenSwoole\Coroutine\Http;
+class Client extends \Swoole\Coroutine\Http\Client {}
