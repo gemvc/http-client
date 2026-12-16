@@ -45,6 +45,12 @@ final class HttpMessageTest extends TestCase
         ];
     }
 
+    public function testJsonFactoryRejectsNonStringHeaderNames(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        HttpRequest::json('POST', 'https://example.test', [], [123 => 'invalid']);
+    }
+
     public function testResponsePreservesRepeatedHeaderValuesAndRejectsAmbiguousSingleHeader(): void
     {
         $response = new HttpResponse(200, ['x-test' => ['a', 'b'], 'content-type' => ['application/json']], '{}', 0.1);

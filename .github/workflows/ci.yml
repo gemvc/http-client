@@ -52,7 +52,7 @@ jobs:
             composer-${{ runner.os }}-php${{ matrix.php }}-
 
       - name: Validate Composer metadata
-        run: composer validate --no-check-publish --no-interaction --ansi
+        run: composer validate --strict --no-interaction --ansi
 
       - name: Install dependencies
         run: composer update --no-interaction --prefer-dist --no-progress
@@ -67,10 +67,10 @@ jobs:
         run: vendor/bin/phpunit tests/Integration/LocalHttpTransportTest.php --do-not-cache-result --colors=never --fail-on-deprecation
 
       - name: PHPUnit
-        run: vendor/bin/phpunit --do-not-cache-result --colors=never --fail-on-deprecation
+        run: composer test
 
       - name: PHPStan Level 9
-        run: vendor/bin/phpstan analyse --no-progress --memory-limit=512M
+        run: composer phpstan
 
   native-runtime:
     name: Native ${{ matrix.extension }} (PHP 8.3)
@@ -105,3 +105,46 @@ jobs:
             sleep 0.1
           done
           php tests/runtime/native-http.php http://127.0.0.1:18765
+
+  release-artifact:
+    name: Release artifact and TLS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.2'
+          extensions: curl, openssl, mbstring
+          coverage: none
+          tools: composer
+      - name: Validate distribution contents and runtime-only install
+        run: |
+          set -euo pipefail
+          mkdir /tmp/gemvc-http-dist
+          git archive HEAD | tar -xf - -C /tmp/gemvc-http-dist
+          cd /tmp/gemvc-http-dist
+          test -f src/HttpClient.php
+          test -f src/AsyncHttpClient.php
+          test -f src/Internal/ResponseBuffer.php
+          for path in tests .github phpstan.neon phpstan_errors.json phpstan_errors_2.json phpstan_log.txt phpstan_output.txt repro.php testdox.txt; do
+            test ! -e "$path"
+          done
+          composer install --no-dev --no-interaction --prefer-dist
+          composer check-platform-reqs --no-dev
+          php -r 'require "vendor/autoload.php"; if (!class_exists("Gemvc\\Http\\Client\\HttpClient") || !class_exists("Gemvc\\Http\\Client\\AsyncHttpClient") || class_exists("PHPUnit\\Framework\\TestCase")) exit(1);'
+      - name: Verify default TLS trust and explicit CA
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' -keyout "$dir/key.pem" -out "$dir/cert.pem" > /dev/null 2>&1
+          openssl s_server -accept 127.0.0.1:18766 -cert "$dir/cert.pem" -key "$dir/key.pem" -www -quiet > "$dir/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; cat "$dir/server.log"; rm -rf "$dir"' EXIT
+          for i in {1..50}; do
+            if curl --cacert "$dir/cert.pem" -fsS https://localhost:18766/ > /dev/null; then break; fi
+            sleep 0.1
+          done
+          php tests/runtime/tls-http.php /tmp/gemvc-http-dist/vendor/autoload.php 18766 "$dir/cert.pem"

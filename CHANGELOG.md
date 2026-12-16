@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] - 1.3 phases 1–2
+## [Unreleased] - 1.3.0
 
 ### Added
 - Add isolated `HttpRequest`, `HttpResponse` and `HttpClientInterface` with a bounded synchronous `send()` method.
@@ -15,12 +15,18 @@ All notable changes to this project will be documented in this file.
 - Remove redundant Reflection setAccessible calls from tests for PHP 8.5.
 - Expand CI to PHP 8.2–8.5, PHPStan level 9 and Node.js 24 checkout/cache actions.
 
+### Release preparation
+- Add `HttpBatchClientInterface` and isolated `AsyncHttpClient::sendAll()`, preserving keyed per-request outcomes and safe-method retries.
+- Share incremental receive limits between typed cURL transports; exclude HTTP trailers from ordinary response headers.
+- Verify genuine concurrent transfers, mixed success/failure, raw bodies, retries, TLS trust and hostname verification, and runtime-only distribution contents.
+- Clarify optional native extensions, add Composer test and PHPStan scripts, and exclude diagnostic artifacts from distributions.
+
 ### Native runtime
 - Wait for all native requests using bounded coroutine batches and completion channels; handle failed coroutine creation and callbacks.
 - Run queue execution inside an existing coroutine or a CLI scheduler. Report missing native extensions explicitly; keep native legacy response arrays.
 - Apply retries only to GET, HEAD and OPTIONS; resolve zero timeouts to finite defaults. Preserve existing query strings and case-insensitive header lookup.
 - Remove the temporary Swoole PHPStan baseline and add real Swoole/OpenSwoole fixture jobs.
-- Native legacy responses are buffered; the bounded typed request/response API remains cURL-only until equivalent streaming limits are implemented.
+- Native legacy responses are buffered; the bounded typed synchronous and batch APIs remain cURL-only until equivalent streaming limits are implemented.
 
 ## [1.2.2] - 2026-12-05
 

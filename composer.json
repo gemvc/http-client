@@ -27,7 +27,8 @@
     "require-dev": {
         "phpunit/phpunit": "^10.1",
         "phpstan/phpstan": "^2.1",
-        "xactsystems/phpstan-extensions": "^1.0"
+        "xactsystems/phpstan-extensions": "^1.0",
+        "ext-curl": "*"
     },
     "autoload": {
         "psr-4": {
@@ -39,6 +40,13 @@
             "Tests\\": "tests/"
         }
     },
-    "minimum-stability": "dev",
-    "prefer-stable": true
+    "suggest": {
+        "ext-curl": "Required to use HttpClient and AsyncHttpClient (typed and legacy cURL transports).",
+        "ext-swoole": "Optional native coroutine HTTP transport.",
+        "ext-openswoole": "Optional native coroutine HTTP transport."
+    },
+    "scripts": {
+        "test": "phpunit --do-not-cache-result --fail-on-deprecation",
+        "phpstan": "phpstan analyse --no-progress --memory-limit=512M"
+    }
 }
