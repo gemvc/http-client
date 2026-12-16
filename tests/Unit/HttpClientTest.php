@@ -167,7 +167,6 @@ class HttpClientTest extends TestCase
         // rawBody should be cleared
         $reflection = new \ReflectionClass($client);
         $rawBodyProperty = $reflection->getProperty('rawBody');
-        $rawBodyProperty->setAccessible(true);
         $this->assertNull($rawBodyProperty->getValue($client));
     }
 
@@ -195,7 +194,6 @@ class HttpClientTest extends TestCase
         // Verify formFields is set
         $reflection = new \ReflectionClass($client);
         $formFieldsProperty = $reflection->getProperty('formFields');
-        $formFieldsProperty->setAccessible(true);
         $this->assertEquals(['field1' => 'value1'], $formFieldsProperty->getValue($client));
     }
 
@@ -242,7 +240,6 @@ class HttpClientTest extends TestCase
 
         $reflection = new \ReflectionClass($client);
         $formFieldsProperty = $reflection->getProperty('formFields');
-        $formFieldsProperty->setAccessible(true);
         $this->assertNull($formFieldsProperty->getValue($client));
     }
 
@@ -832,7 +829,6 @@ class HttpClientTest extends TestCase
         $client = new HttpClient();
         $reflection = new \ReflectionClass($client);
         $formFieldsProperty = $reflection->getProperty('formFields');
-        $formFieldsProperty->setAccessible(true);
         $formFieldsProperty->setValue($client, ['field1' => 'value1']);
 
         $client->post('https://example.com/api');
@@ -895,7 +891,6 @@ class HttpClientTest extends TestCase
         $client->throwExceptions(false);
         $reflection = new \ReflectionClass($client);
         $formFieldsProperty = $reflection->getProperty('formFields');
-        $formFieldsProperty->setAccessible(true);
         $formFieldsProperty->setValue($client, ['field1' => 'value1']);
 
         $client->files = ['file1' => '/path/to/file.txt'];

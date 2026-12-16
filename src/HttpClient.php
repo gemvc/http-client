@@ -3,11 +3,12 @@
 namespace Gemvc\Http\Client;
 
 use Gemvc\Http\Client\Exception\HttpClientException;
+use Gemvc\Http\Client\Exception\ResponseLimitException;
 
 /**
  * Synchronous HTTP Client (Blocking API calls) for Apache/Nginx environments
  */
-class HttpClient extends AbstractHttpClient implements IHttpClient
+class HttpClient extends AbstractHttpClient implements IHttpClient, HttpClientInterface
 {
     use CurlClientTrait;
 
@@ -80,6 +81,156 @@ class HttpClient extends AbstractHttpClient implements IHttpClient
         $this->files = [];
         $this->responseBody = false;
         $this->method = 'GET';
+    }
+
+    /**
+     * Execute an isolated, bounded HTTP(S) request. Legacy public request state
+     * and response/error fields are not used or modified. HTTP 4xx/5xx responses
+     * are returned intact; transport and response-limit failures throw.
+     *
+     * Zero legacy timeouts resolve to 10 seconds for connection and 30 seconds
+     * per attempt. Configured retries are applied only to safe methods.
+     */
+    public function send(HttpRequest $request): HttpResponse
+    {
+        $safe = in_array($request->method, ['GET', 'HEAD', 'OPTIONS'], true);
+        $attempts = $safe ? $this->max_retries + 1 : 1;
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            try {
+                $response = $this->sendOnce($request);
+            } catch (ResponseLimitException $e) {
+                throw $e;
+            } catch (HttpClientException $e) {
+                if ($attempt < $attempts && $this->shouldRetry($e->getMessage(), $e->getHttpCode())) {
+                    $this->waitForRetry();
+                    continue;
+                }
+                throw $e;
+            }
+            if ($attempt < $attempts && $this->shouldRetry('', $response->statusCode)) {
+                $this->waitForRetry();
+                continue;
+            }
+            return $response;
+        }
+
+        throw new HttpClientException('No request attempt completed.');
+    }
+
+    /** Execute a single transfer without sharing request-specific mutable state. */
+    private function sendOnce(HttpRequest $request): HttpResponse
+    {
+        $ch = curl_init($request->url);
+        if ($ch === false) {
+            throw new HttpClientException('HTTP client initialization failed.', 0, null, $request->url);
+        }
+
+        $body = '';
+        /** @var array<string, list<string>> $headers */
+        $headers = [];
+        $headerBytes = 0;
+        $limitExceeded = null;
+        $malformedHeader = false;
+        $start = hrtime(true);
+        $this->applyCommonCurlOptions($ch);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $this->connect_timeout > 0 ? $this->connect_timeout : 10);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout > 0 ? $this->timeout : 30);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $request->method);
+        if ($request->method === 'HEAD') {
+            curl_setopt($ch, CURLOPT_NOBODY, true);
+        }
+        $headerLines = [];
+        $hasContentType = false;
+        foreach ($request->headers as $name => $value) {
+            $headerLines[] = $value === '' ? $name . ';' : $name . ': ' . $value;
+            if (strtolower($name) === 'content-type') {
+                $hasContentType = true;
+            }
+        }
+        if ($request->body !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $request->body);
+            if (!$hasContentType) {
+                $headerLines[] = 'Content-Type: application/octet-stream';
+            }
+        }
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headerLines);
+
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function (\CurlHandle $handle, string $line) use (
+            &$headers, &$headerBytes, &$limitExceeded, &$malformedHeader, $request
+        ): int {
+            $length = strlen($line);
+            if ($length > $request->maxHeaderBytes - $headerBytes) {
+                $limitExceeded = 'headers';
+                return 0;
+            }
+            $headerBytes += $length;
+            $value = rtrim($line, "\r\n");
+            if (str_starts_with($value, 'HTTP/')) {
+                // Ignore intermediate 1xx and proxy response blocks; retain final fields.
+                $headers = [];
+                return $length;
+            }
+            if ($value === '') {
+                return $length;
+            }
+            $separator = strpos($value, ':');
+            if ($separator === false) {
+                $malformedHeader = true;
+                return 0;
+            }
+            $name = strtolower(substr($value, 0, $separator));
+            if (preg_match('/\A[a-z0-9!#$%&\x27*+.^_\x60|~-]+\z/D', $name) !== 1) {
+                $malformedHeader = true;
+                return 0;
+            }
+            $fieldValue = trim(substr($value, $separator + 1), " \t");
+            if (preg_match('/[\x00-\x08\x0a-\x1f\x7f]/', $fieldValue) === 1) {
+                $malformedHeader = true;
+                return 0;
+            }
+            $headers[$name][] = $fieldValue;
+            return $length;
+        });
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function (\CurlHandle $handle, string $chunk) use (
+            &$body, &$limitExceeded, $request
+        ): int {
+            $length = strlen($chunk);
+            if ($length > $request->maxResponseBytes - strlen($body)) {
+                $limitExceeded = 'body';
+                return 0;
+            }
+            $body .= $chunk;
+            return $length;
+        });
+
+        try {
+            $result = curl_exec($ch);
+            $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $errorCode = curl_errno($ch);
+            $error = curl_error($ch);
+        } finally {
+            unset($ch);
+        }
+
+        if ($limitExceeded !== null) {
+            throw new ResponseLimitException(
+                $limitExceeded,
+                $limitExceeded === 'headers' ? $request->maxHeaderBytes : $request->maxResponseBytes,
+                $request->url,
+                $status,
+                $errorCode,
+            );
+        }
+        if ($malformedHeader) {
+            throw new HttpClientException('Malformed HTTP response header.', 0, null, $request->url, $status, $errorCode);
+        }
+        if ($result === false || $errorCode !== 0 || $status < 100 || $status > 599) {
+            throw $this->createException($request->url, $error, $status, $errorCode);
+        }
+
+        return new HttpResponse($status, $headers, $body, (hrtime(true) - $start) / 1e9);
     }
 
     // --- Public Fluent API ---

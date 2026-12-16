@@ -322,7 +322,7 @@ class AsyncHttpClient extends AbstractHttpClient implements IHttpClient
                         $handleId = (int) $ch;
                         $requestId = $handleMap[$handleId] ?? 'unknown';
 
-                        $result = $this->processResponse($ch, $requestId, $handleId);
+                        $result = $this->processResponse($ch, $requestId, $handleId, (int) $info['result']);
                         $results[$requestId] = $result;
 
                         // Execute callback if set
@@ -512,14 +512,18 @@ class AsyncHttpClient extends AbstractHttpClient implements IHttpClient
      * @param \CurlHandle $ch
      * @param string $requestId
      * @param int $handleId
+     * @param int $curlErrorCode Result from CURLMSG_DONE
      * @return array{success: bool, body: string|false, http_code: int, error: string, duration: float, exception: HttpClientException|null, exception_type: string|null}
      */
-    private function processResponse(\CurlHandle $ch, string $requestId, int $handleId): array
+    private function processResponse(\CurlHandle $ch, string $requestId, int $handleId, int $curlErrorCode): array
     {
-        $body = curl_exec($ch);
+        // Transfer finished in curl_multi_exec(); retrieving content must not execute it again.
+        $body = $curlErrorCode === CURLE_OK ? curl_multi_getcontent($ch) : false;
         $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
-        $curlErrorCode = $this->getCurlErrorCode($ch);
+        if ($curlErrorCode !== CURLE_OK && $error === '') {
+            $error = curl_strerror($curlErrorCode) ?? 'cURL transfer failed';
+        }
         $metadata = $this->requestMetadata[$handleId] ?? null;
         $url = $metadata['url'] ?? 'unknown';
         $duration = $metadata ? (microtime(true) - $metadata['startTime']) : 0.0;

@@ -47,9 +47,7 @@ class AsyncHttpClientRefactorTest extends TestCase
         // Reflection to check timeouts
         $reflection = new \ReflectionClass($client);
         $connectTimeoutProp = $reflection->getProperty('connect_timeout');
-        $connectTimeoutProp->setAccessible(true);
         $timeoutProp = $reflection->getProperty('timeout');
-        $timeoutProp->setAccessible(true);
 
         $this->assertEquals(30, $connectTimeoutProp->getValue($client));
         $this->assertEquals(60, $timeoutProp->getValue($client));

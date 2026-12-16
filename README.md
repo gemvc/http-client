@@ -63,6 +63,36 @@ if ($client->hasErrors()) {
 }
 ```
 
+### Isolated, bounded request/response API (1.3 development)
+
+The additive synchronous API preserves the existing get/post/put methods. It keeps request-specific state separate from legacy public fields.
+
+```php
+use Gemvc\Http\Client\HttpClient;
+use Gemvc\Http\Client\HttpRequest;
+
+$client = (new HttpClient())->setTimeouts(5, 15);
+$request = HttpRequest::json(
+    'PATCH',
+    'https://api.example.com/items/42',
+    ['name' => 'Updated'],
+    ['Accept' => 'application/json']
+);
+$response = $client->send($request);
+
+$status = $response->statusCode;
+$contentType = $response->header('Content-Type');
+$body = $response->body;
+```
+
+- Response headers are case-insensitive, preserve repeated values, and are not guessed. Use headerValues() for repeated fields; header() rejects ambiguity.
+- HTTP 4xx/5xx are returned as responses. Transport errors and response limits throw typed exceptions.
+- Default body and header limits are 1 MiB and 64 KiB respectively, enforced during network receipt. They can be configured per request.
+- When legacy timeout settings are zero, the new API uses finite 10-second connect and 30-second per-transfer timeouts. Zero configured retries remains the default; configured retries apply only to GET, HEAD and OPTIONS.
+- Requests accept explicit HTTP(S) URLs, reject URL credentials/fragments and transport-managed framing headers, and do not follow redirects. The application still owns destination allowlisting, SSRF policy, credential handling and TLS configuration.
+- The new API is synchronous; typed async, streaming reception and Swoole parity are future work. Legacy public fields and error storage are not changed by send().
+- ext-curl is needed for the cURL implementations; no Guzzle or Message Engine dependency is introduced.
+
 ### Asynchronous Client
 
 ```php
