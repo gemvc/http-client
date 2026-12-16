@@ -29,6 +29,7 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
     /**
      * Maximum concurrent requests
      */
+    /** @var positive-int */
     private int $maxConcurrency = 20;
     
     /**
@@ -282,7 +283,7 @@ class SwooleHttpClient extends AbstractHttpClient implements IHttpClient
             return $this->createErrorResult('Invalid HTTP(S) URL.');
         }
         $host = $parts['host'];
-        $ssl = ($parts['scheme'] ?? '') === 'https';
+        $ssl = $parts['scheme'] === 'https';
         $port = $parts['port'] ?? ($ssl ? 443 : 80);
         $path = ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
         $headers = $request['headers'];
