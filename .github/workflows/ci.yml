@@ -1,7 +1,7 @@
 # Unit CI. Not a release, publish, or deploy workflow.
-# Action commits were resolved from GitHub tags on 2026-12-14.
-# actions/checkout v4, shivammathur/setup-php v2, actions/cache v4.
-# PHP 8.5 may print Reflection setAccessible deprecations. They are visible and are not a failure threshold. PHPStan is not a job in this workflow.
+# Actions are pinned to resolved GitHub commits.
+# Checkout/cache use Node.js 24; setup-php remains pinned.
+# Test all supported PHP versions and run PHPStan as a release gate.
 name: ci
 
 on:
@@ -28,10 +28,12 @@ jobs:
       matrix:
         php:
           - "8.2"
+          - "8.3"
+          - "8.4"
           - "8.5"
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
@@ -42,7 +44,7 @@ jobs:
           tools: composer
 
       - name: Cache Composer package downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.composer/cache/files
           key: composer-${{ runner.os }}-php${{ matrix.php }}-${{ hashFiles('composer.json', 'composer.lock') }}
@@ -59,7 +61,13 @@ jobs:
         run: composer check-platform-reqs --no-interaction
 
       - name: PHP syntax
-        run: find src -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Local HTTP transport regression (no external network)
+        run: vendor/bin/phpunit tests/Integration/LocalHttpTransportTest.php --do-not-cache-result --colors=never --fail-on-deprecation
 
       - name: PHPUnit
-        run: vendor/bin/phpunit --do-not-cache-result --colors=never
+        run: vendor/bin/phpunit --do-not-cache-result --colors=never --fail-on-deprecation
+
+      - name: PHPStan Level 9
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=512M

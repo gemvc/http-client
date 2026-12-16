@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased] - 1.3 phase 1
+
+### Added
+- Add isolated `HttpRequest`, `HttpResponse` and `HttpClientInterface` with a bounded synchronous `send()` method.
+- Retain real response headers and duplicate values; enforce incremental body and header byte limits.
+- Add finite defaults and method-aware retry behavior to the new API without changing legacy caller state.
+- Add local HTTP fixture tests for methods, binary bodies, response headers, limits, retries and redirects.
+
+### Fixed
+- Read completed cURL Multi responses via `curl_multi_getcontent()` with the completion result instead of executing a transfer again.
+- Remove redundant Reflection setAccessible calls from tests for PHP 8.5.
+- Expand CI to PHP 8.2–8.5, PHPStan level 9 and Node.js 24 checkout/cache actions.
+
+### Known limitations
+- Native Swoole/OpenSwoole remains unchanged in phase 1; 22 pre-existing static-analysis findings specific to `SwooleHttpClient.php` are recorded by exact message and count in a temporary baseline. Native runtime qualification and removal of this baseline are required before the 1.3 release.
+
 ## [1.2.2] - 2026-12-05
 
 ### Fixed
